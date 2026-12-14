@@ -1,14 +1,15 @@
-// Fordwatch renderer: the whole 1280x800 stage on one canvas — header,
-// initiative strip, the grid with its overlays, unit tokens, and the side
-// panel (unit card, attack forecast, battle log). DOM only carries buttons.
+// Fordwatch renderer: the whole 1280x720 stage on one canvas — header,
+// initiative strip, the grid with its overlays, unit tokens, the side panel
+// (objective, unit card, forecast/danger, roster, log) and a hint/legend bar
+// under the board. DOM only carries buttons.
 import { CLASSES, COLS, ROWS, SIDE_STYLE, TERRAIN, TILE } from './data.js';
-import { activeUnit, effDef, effSpd, key, terrainAt } from './rules.js';
+import { activeUnit, chapterGrade, effDef, effSpd, key, objectiveStatus, terrainAt } from './rules.js';
 
 export const STAGE_W = 1280;
-export const STAGE_H = 800;
+export const STAGE_H = 720;
 export const BOARD_X = 16;
-export const BOARD_Y = 136;
-export const PANEL_X = 872;
+export const BOARD_Y = 116;
+export const PANEL_X = 812;
 
 const INK = '#22303a';
 const PAPER = '#f3ead8';
@@ -130,21 +131,68 @@ function drawTerrainDetail(ctx, glyph, px, py, x, y, t) {
   }
 }
 
+// Overlay language, kept consistent everywhere (see legend bar):
+//   blue fill + border + centre dot  = tiles the active unit can move to
+//   pale red wash                    = enemy threat (move + range)
+//   red hatch                        = enemy can strike there without moving
+//   amber diamond ring               = active unit's strike range
+// A blue tile with a red corner triangle is reachable but exposed.
 function drawOverlays(ctx, view, t) {
-  const { reach, threatTiles, path, hover, aimTiles, selected } = view;
-  if (threatTiles) {
-    ctx.fillStyle = 'rgba(214,69,48,0.20)';
+  const { reach, threatTiles, threatNow, path, hover, aimTiles, selected, rangeTiles } = view;
+  const threatSet = new Set();
+  if (threatTiles && view.showThreat !== false) {
     for (const tile of threatTiles) {
-      ctx.fillRect(BOARD_X + tile.x * TILE + 2, BOARD_Y + tile.y * TILE + 2, TILE - 4, TILE - 4);
+      threatSet.add(key(tile.x, tile.y));
+      const px = BOARD_X + tile.x * TILE, py = BOARD_Y + tile.y * TILE;
+      ctx.fillStyle = 'rgba(214,69,48,0.15)';
+      ctx.fillRect(px + 1, py + 1, TILE - 2, TILE - 2);
+    }
+    if (threatNow) {
+      ctx.strokeStyle = 'rgba(190,40,25,0.65)';
+      ctx.lineWidth = 2;
+      for (const tile of threatNow) {
+        const px = BOARD_X + tile.x * TILE, py = BOARD_Y + tile.y * TILE;
+        ctx.fillStyle = 'rgba(214,69,48,0.18)';
+        ctx.fillRect(px + 1, py + 1, TILE - 2, TILE - 2);
+        ctx.beginPath();
+        ctx.moveTo(px + 5, py + TILE - 5); ctx.lineTo(px + TILE - 5, py + 5);
+        ctx.stroke();
+      }
+      ctx.lineWidth = 1;
     }
   }
   if (reach) {
     for (const k of reach.costs.keys()) {
       const [x, y] = k.split(',').map(Number);
-      ctx.fillStyle = 'rgba(53,128,214,0.38)';
-      ctx.fillRect(BOARD_X + x * TILE + 2, BOARD_Y + y * TILE + 2, TILE - 4, TILE - 4);
-      ctx.strokeStyle = 'rgba(190,225,255,0.8)';
-      ctx.strokeRect(BOARD_X + x * TILE + 2.5, BOARD_Y + y * TILE + 2.5, TILE - 5, TILE - 5);
+      const px = BOARD_X + x * TILE, py = BOARD_Y + y * TILE;
+      ctx.fillStyle = 'rgba(38,110,230,0.52)';
+      ctx.fillRect(px + 2, py + 2, TILE - 4, TILE - 4);
+      ctx.strokeStyle = '#bfe0ff';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(px + 2.5, py + 2.5, TILE - 5, TILE - 5);
+      ctx.lineWidth = 1;
+      ctx.fillStyle = 'rgba(255,255,255,0.9)';
+      ctx.beginPath(); ctx.arc(px + TILE / 2, py + TILE / 2, 3.2, 0, Math.PI * 2); ctx.fill();
+      if (threatSet.has(k)) {
+        ctx.fillStyle = '#d64530';
+        ctx.beginPath();
+        ctx.moveTo(px + TILE - 3, py + 3); ctx.lineTo(px + TILE - 15, py + 3);
+        ctx.lineTo(px + TILE - 3, py + 15); ctx.closePath(); ctx.fill();
+      }
+    }
+  }
+  if (rangeTiles) {
+    for (const tile of rangeTiles) {
+      const c = tileCenter(tile.x, tile.y);
+      ctx.strokeStyle = 'rgba(255,176,32,0.95)';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(c.px, c.py - 15); ctx.lineTo(c.px + 15, c.py);
+      ctx.lineTo(c.px, c.py + 15); ctx.lineTo(c.px - 15, c.py);
+      ctx.closePath(); ctx.stroke();
+      ctx.lineWidth = 1;
+      ctx.fillStyle = 'rgba(255,176,32,0.9)';
+      ctx.beginPath(); ctx.arc(c.px, c.py, 2.4, 0, Math.PI * 2); ctx.fill();
     }
   }
   if (aimTiles) {
@@ -221,8 +269,19 @@ function drawUnit(ctx, unit, view, t) {
   ctx.moveTo(px - 21, py + 8); ctx.lineTo(px + 21, py + 8); ctx.lineTo(px + 14, py + 19); ctx.lineTo(px - 14, py + 19);
   ctx.closePath(); ctx.fill();
   ctx.fillStyle = '#fff';
-  ctx.font = 'bold 9px Verdana, sans-serif';
-  ctx.fillText(unit.name.toUpperCase().slice(0, 9), px, py + 13.5);
+  // Name plate: abbreviate two-word names, then shrink to fit the banner.
+  let plate = unit.name.toUpperCase();
+  if (plate.length > 9) {
+    const words = plate.split(' ');
+    plate = words[0] + ' ' + words[1][0] + '.';
+  }
+  let plateSize = 9;
+  ctx.font = `bold ${plateSize}px Verdana, sans-serif`;
+  while (ctx.measureText(plate).width > 36 && plateSize > 6.5) {
+    plateSize -= 0.5;
+    ctx.font = `bold ${plateSize}px Verdana, sans-serif`;
+  }
+  ctx.fillText(plate, px, py + 13.5);
   // hp bar
   const w = 40, frac = Math.max(0, unit.hp / unit.maxHp);
   ctx.fillStyle = 'rgba(20,26,30,0.75)';
@@ -249,74 +308,106 @@ function drawUnit(ctx, unit, view, t) {
 function drawHeader(ctx, view) {
   const { state } = view;
   ctx.fillStyle = INK;
-  ctx.fillRect(0, 0, STAGE_W, 62);
+  ctx.fillRect(0, 0, STAGE_W, 54);
   ctx.fillStyle = '#ffe27a';
-  ctx.font = 'bold 27px Georgia, serif';
+  ctx.font = 'bold 25px Georgia, serif';
   ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-  ctx.fillText('⚑ FORDWATCH', 18, 32);
+  ctx.fillText('⚑ FORDWATCH', 18, 28);
   ctx.fillStyle = PAPER;
   ctx.font = '16px Georgia, serif';
-  ctx.fillText(state.map.title, 248, 24);
-  ctx.font = '13px Verdana, sans-serif';
+  ctx.fillText(state.map.title, 242, 19);
+  ctx.font = '12.5px Verdana, sans-serif';
   ctx.fillStyle = '#c9d6dd';
-  ctx.fillText('Objective: ' + state.map.objective, 248, 45);
+  ctx.fillText('Objective: ' + state.map.objective, 242, 39);
   ctx.textAlign = 'right';
-  ctx.font = 'bold 17px Verdana, sans-serif';
+  ctx.font = 'bold 16px Verdana, sans-serif';
   ctx.fillStyle = '#fff';
-  ctx.fillText('Round ' + state.round, STAGE_W - 18, 24);
+  ctx.fillText('Round ' + state.round, STAGE_W - 18, 19);
   const foes = state.units.filter(u => u.alive && u.side === 'enemy').length;
   const mine = state.units.filter(u => u.alive && u.side === 'player').length;
-  ctx.font = '13px Verdana, sans-serif';
+  ctx.font = '12.5px Verdana, sans-serif';
   ctx.fillStyle = '#c9d6dd';
-  ctx.fillText(`Fordwatch ${mine}  ·  Raiders ${foes}`, STAGE_W - 18, 45);
+  ctx.fillText(`Fordwatch ${mine}  ·  Raiders ${foes}`, STAGE_W - 18, 39);
   ctx.textAlign = 'left';
 }
 
-// The initiative strip: who acts next, in order, active unit lit.
+// Fit a name into `maxW`: shrink the font first, then abbreviate a
+// two-word name to "Mother S." rather than slicing mid-word.
+function fitName(ctx, name, maxW, baseSize = 11) {
+  let size = baseSize;
+  ctx.font = `bold ${size}px Verdana, sans-serif`;
+  while (ctx.measureText(name).width > maxW && size > 8) {
+    size -= 0.5;
+    ctx.font = `bold ${size}px Verdana, sans-serif`;
+  }
+  if (ctx.measureText(name).width <= maxW) return name;
+  const words = name.split(' ');
+  if (words.length > 1) {
+    const short = words[0] + ' ' + words[1][0] + '.';
+    size = baseSize;
+    ctx.font = `bold ${size}px Verdana, sans-serif`;
+    while (ctx.measureText(short).width > maxW && size > 8) {
+      size -= 0.5;
+      ctx.font = `bold ${size}px Verdana, sans-serif`;
+    }
+    return short;
+  }
+  return name;
+}
+
+// The initiative strip: who acts next, in order, active unit lit. Chip
+// widths are computed from the roster size so even a 13-unit chapter fits
+// the full strip with every name legible.
 function drawTurnStrip(ctx, view, t) {
   const { state } = view;
   ctx.fillStyle = '#2c3e4a';
-  ctx.fillRect(0, 62, STAGE_W, 62);
+  ctx.fillRect(0, 54, STAGE_W, 56);
   ctx.fillStyle = '#9fb6c2';
   ctx.font = 'bold 11px Verdana, sans-serif';
   ctx.textBaseline = 'middle';
-  ctx.fillText('TURN', 18, 84);
-  ctx.fillText('ORDER', 18, 100);
+  ctx.fillText('TURN', 18, 74);
+  ctx.fillText('ORDER', 18, 90);
   const order = [];
   const seen = new Set();
   for (const id of state.queue) if (!seen.has(id)) { seen.add(id); order.push(id); }
   for (const u of state.units) if (u.alive && !seen.has(u.id)) { seen.add(u.id); order.push(u.id); }
+  const gap = 8;
+  const activeW = 126;
+  const avail = STAGE_W - 78 - 12;
+  const otherW = order.length > 1
+    ? Math.max(62, Math.min(96, (avail - activeW - gap * (order.length - 1)) / (order.length - 1)))
+    : activeW;
   let x = 78;
   order.forEach((id, i) => {
     const u = state.units.find(v => v.id === id);
     if (!u) return;
     const active = id === state.activeId;
-    const w = active ? 118 : 74;
-    if (x + w > STAGE_W - 12) return;
+    const w = active ? activeW : otherW;
+    if (x + w > STAGE_W - 8) return;
     const side = SIDE_STYLE[u.side];
     ctx.fillStyle = active ? '#ffe9a8' : u.acted ? '#3a4c59' : '#46586a';
-    rr(ctx, x, 70, w, 46, 8); ctx.fill();
+    rr(ctx, x, 61, w, 42, 8); ctx.fill();
     ctx.strokeStyle = side.main; ctx.lineWidth = active ? 3 : 2;
-    rr(ctx, x, 70, w, 46, 8); ctx.stroke(); ctx.lineWidth = 1;
+    rr(ctx, x, 61, w, 42, 8); ctx.stroke(); ctx.lineWidth = 1;
     ctx.fillStyle = CLASSES[u.cls].hue;
-    ctx.beginPath(); ctx.arc(x + 20, 93, 14, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(x + 17, 82, 12.5, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = '#fff8e8';
-    ctx.font = 'bold 14px Georgia, serif';
+    ctx.font = 'bold 13px Georgia, serif';
     ctx.textAlign = 'center';
-    ctx.fillText(CREST_GLYPH[CLASSES[u.cls].crest], x + 20, 94);
+    ctx.fillText(CREST_GLYPH[CLASSES[u.cls].crest], x + 17, 83);
     ctx.textAlign = 'left';
     ctx.fillStyle = active ? INK : '#e8f0f4';
-    ctx.font = 'bold 11px Verdana, sans-serif';
-    ctx.fillText(u.name.slice(0, active ? 12 : 7), x + 38, 86);
+    const shown = fitName(ctx, u.name, w - 36);
+    ctx.fillText(shown, x + 33, 75);
     ctx.font = '10px Verdana, sans-serif';
     ctx.fillStyle = active ? '#5a4a1f' : '#b9cbd6';
-    ctx.fillText(active ? '▶ acting · Spd ' + effSpd(u) : 'Spd ' + effSpd(u), x + 38, 102);
+    ctx.fillText(active ? '▶ acting · Spd ' + effSpd(u) : 'Spd ' + effSpd(u), x + 33, 91);
     if (i < order.length - 1) {
       ctx.fillStyle = '#7d97a8';
-      ctx.font = 'bold 13px Verdana, sans-serif';
-      ctx.fillText('›', x + w + 3, 93);
+      ctx.font = 'bold 12px Verdana, sans-serif';
+      ctx.fillText('›', x + w + 1, 82);
     }
-    x += w + 16;
+    x += w + gap;
   });
 }
 
@@ -329,48 +420,107 @@ function statLine(ctx, x, y, label, value) {
   ctx.fillText(String(value), x + 62, y);
 }
 
+// Objective tracker pinned to the top of the panel in every state, so the
+// win condition and how close it is are never off-screen.
+function drawObjective(ctx, view, x, y, w) {
+  const obj = objectiveStatus(view.state);
+  ctx.fillStyle = '#31424e';
+  rr(ctx, x + 12, y, w - 24, 54, 10); ctx.fill();
+  ctx.fillStyle = '#ffe27a';
+  ctx.font = 'bold 11px Verdana, sans-serif';
+  ctx.fillText('⚑ OBJECTIVE', x + 24, y + 16);
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 13.5px Verdana, sans-serif';
+  ctx.fillText(obj.label, x + 128, y + 16);
+  ctx.fillStyle = '#c9d6dd';
+  ctx.font = '11.5px Verdana, sans-serif';
+  ctx.fillText(obj.detail, x + 24, y + 34);
+  ctx.fillStyle = 'rgba(255,255,255,0.22)';
+  rr(ctx, x + 24, y + 42, w - 48, 6, 3); ctx.fill();
+  if (obj.frac > 0) {
+    ctx.fillStyle = '#58c472';
+    rr(ctx, x + 24, y + 42, Math.max(8, (w - 48) * Math.min(1, obj.frac)), 6, 3); ctx.fill();
+  }
+  return y + 60;
+}
+
+// Both rosters as mini HP lists — who is standing, who is hurt, at a glance.
+function drawRoster(ctx, view, x, y, w) {
+  const colW = (w - 36) / 2;
+  for (const [i, side] of ['player', 'enemy'].entries()) {
+    const cx = x + 18 + i * (colW + 18);
+    const style = SIDE_STYLE[side];
+    ctx.fillStyle = style.dark;
+    ctx.font = 'bold 11px Verdana, sans-serif';
+    const roster = view.state.units.filter(u => u.side === side);
+    ctx.fillText(`${style.name.toUpperCase()} ${roster.filter(u => u.alive).length}/${roster.length}`, cx, y);
+    roster.forEach((u, j) => {
+      const ry = y + 15 + j * 14;
+      ctx.fillStyle = u.alive ? INK : '#b0a284';
+      ctx.font = '11px Verdana, sans-serif';
+      const shown = fitName(ctx, u.name, 92, 11);
+      ctx.fillText(u.alive ? shown : shown + ' ✝', cx, ry);
+      const bw = colW - 104;
+      ctx.fillStyle = '#ddd0ae';
+      rr(ctx, cx + 98, ry - 4, bw, 7, 3); ctx.fill();
+      if (u.alive && u.hp > 0) {
+        const frac = u.hp / u.maxHp;
+        ctx.fillStyle = frac > 0.5 ? '#58c472' : frac > 0.25 ? '#e8b13c' : '#d64530';
+        rr(ctx, cx + 98, ry - 4, Math.max(6, bw * frac), 7, 3); ctx.fill();
+      }
+    });
+  }
+  const rows = Math.max(
+    view.state.units.filter(u => u.side === 'player').length,
+    view.state.units.filter(u => u.side === 'enemy').length);
+  return y + 15 + rows * 14 + 2;
+}
+
 function drawPanel(ctx, view) {
   const { state, inspect, forecast: fc, forecastPair, log } = view;
   const x = PANEL_X, w = STAGE_W - PANEL_X - 16;
+  const panelBottom = BOARD_Y + ROWS * TILE;
   ctx.fillStyle = PAPER;
   rr(ctx, x, BOARD_Y, w, ROWS * TILE, 12); ctx.fill();
   ctx.strokeStyle = '#c9b98f'; ctx.stroke();
-  let y = BOARD_Y + 16;
+  let y = drawObjective(ctx, view, x, BOARD_Y + 10, w) + 6;
   const unit = inspect || activeUnit(state);
   if (unit) {
     const cls = CLASSES[unit.cls];
     const side = SIDE_STYLE[unit.side];
     ctx.fillStyle = cls.hue;
-    ctx.beginPath(); ctx.arc(x + 34, y + 22, 24, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(x + 32, y + 19, 20, 0, Math.PI * 2); ctx.fill();
     ctx.strokeStyle = side.main; ctx.lineWidth = 3; ctx.stroke(); ctx.lineWidth = 1;
     ctx.fillStyle = '#fff8e8';
-    ctx.font = 'bold 24px Georgia, serif';
+    ctx.font = 'bold 20px Georgia, serif';
     ctx.textAlign = 'center';
-    ctx.fillText(CREST_GLYPH[cls.crest], x + 34, y + 24);
+    ctx.fillText(CREST_GLYPH[cls.crest], x + 32, y + 21);
     ctx.textAlign = 'left';
     ctx.fillStyle = INK;
-    ctx.font = 'bold 22px Georgia, serif';
-    ctx.fillText(unit.name, x + 70, y + 14);
-    ctx.font = '13px Verdana, sans-serif';
+    ctx.font = 'bold 20px Georgia, serif';
+    ctx.fillText(unit.name, x + 62, y + 12);
+    ctx.font = '12.5px Verdana, sans-serif';
     ctx.fillStyle = side.dark;
-    ctx.fillText(`${cls.label} · ${side.name}`, x + 70, y + 36);
+    ctx.fillText(`${cls.label} · ${side.name}` +
+      (state.activeId === unit.id ? ' · acting now' : ''), x + 62, y + 31);
     // hp bar
     const frac = Math.max(0, unit.hp / unit.maxHp);
-    ctx.fillStyle = '#ddd0ae'; rr(ctx, x + 18, y + 56, w - 36, 14, 7); ctx.fill();
+    ctx.fillStyle = '#ddd0ae'; rr(ctx, x + 18, y + 46, w - 36, 13, 6); ctx.fill();
     ctx.fillStyle = frac > 0.5 ? '#58c472' : frac > 0.25 ? '#e8b13c' : '#d64530';
-    if (frac > 0) { rr(ctx, x + 18, y + 56, Math.max(14, (w - 36) * frac), 14, 7); ctx.fill(); }
+    if (frac > 0) { rr(ctx, x + 18, y + 46, Math.max(13, (w - 36) * frac), 13, 6); ctx.fill(); }
     ctx.fillStyle = INK;
     ctx.font = 'bold 11px Verdana, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText(`HP ${unit.hp} / ${unit.maxHp}`, x + w / 2, y + 64);
+    ctx.fillText(`HP ${unit.hp} / ${unit.maxHp}`, x + w / 2, y + 53);
     ctx.textAlign = 'left';
-    y += 86;
+    y += 74;
     const terr = terrainAt(state, unit.x, unit.y);
-    statLine(ctx, x + 18, y, 'ATK', unit.atk); statLine(ctx, x + 140, y, 'DEF', effDef(unit));
-    statLine(ctx, x + 262, y, 'SPD', effSpd(unit)); y += 24;
+    statLine(ctx, x + 18, y, 'ATK', unit.atk + (unit.inspired > 0 ? '+2' : ''));
+    statLine(ctx, x + 162, y, 'DEF', effDef(unit));
+    statLine(ctx, x + 306, y, 'SPD', effSpd(unit)); y += 22;
     statLine(ctx, x + 18, y, 'MOVE', unit.move);
-    statLine(ctx, x + 140, y, 'RANGE', unit.range[0] === unit.range[1] ? unit.range[0] : unit.range.join('–'));
-    statLine(ctx, x + 262, y, 'CRIT', unit.crit + '%'); y += 26;
+    statLine(ctx, x + 162, y, 'RANGE', unit.range[0] === unit.range[1] ? unit.range[0] : unit.range.join('–'));
+    statLine(ctx, x + 306, y, 'CRIT', unit.crit + '%'); y += 24;
     ctx.fillStyle = '#5d4f33';
     ctx.font = '12px Verdana, sans-serif';
     ctx.fillText(`Ground: ${terr.name}` +
@@ -382,42 +532,134 @@ function drawPanel(ctx, view) {
     ctx.fillText(`✦ ${cls.skill.name}` + (unit.cd > 0 ? `  (ready in ${unit.cd})` : '  — ready'), x + 18, y);
     ctx.fillStyle = '#5d4f33';
     ctx.font = '11.5px Verdana, sans-serif';
-    wrapText(ctx, cls.skill.blurb, x + 18, y + 17, w - 36, 15);
-    y += 52;
+    wrapText(ctx, cls.skill.blurb, x + 18, y + 16, w - 36, 14);
+    y += 34;
+    // Status chips: rally, guard, brace and the raiders' debuffs.
+    const chips = [];
+    if (unit.inspired > 0) chips.push(['⚑ Rallied +2 Atk', '#8a6d1f']);
+    if (unit.guard > 0) chips.push([`⛨ Guard +${unit.guard} Def`, '#2e7f86']);
+    if (unit.braced) chips.push(['♟ Braced', '#4a7fb5']);
+    if (unit.slowed > 0) chips.push(['☾ Slowed −2 Spd', '#6e3b5e']);
+    if (unit.sundered > 0) chips.push(['⚒ Sundered −3 Def', '#b5502e']);
+    if (unit.acted) chips.push(['✓ Acted', '#7a6a4a']);
+    let chipX = x + 18;
+    ctx.font = 'bold 10.5px Verdana, sans-serif';
+    for (const [label, color] of chips) {
+      const cw = ctx.measureText(label).width + 16;
+      if (chipX + cw > x + w - 12) break;
+      ctx.fillStyle = color;
+      rr(ctx, chipX, y, cw, 18, 9); ctx.fill();
+      ctx.fillStyle = '#fff8e8';
+      ctx.fillText(label, chipX + 8, y + 10);
+      chipX += cw + 6;
+    }
+    y += chips.length ? 26 : 8;
   }
+  // Middle box, always occupied: attack forecast when aiming, otherwise the
+  // danger forecast for the hovered tile, or the chapter grade at the end.
+  const boxH = fc && view.danger ? 102 : 84;
   if (fc && forecastPair) {
     const [a, d] = forecastPair;
     ctx.fillStyle = '#efe2c4';
-    rr(ctx, x + 12, y, w - 24, 108, 10); ctx.fill();
+    rr(ctx, x + 12, y, w - 24, boxH, 10); ctx.fill();
     ctx.strokeStyle = '#c9a84c'; ctx.stroke();
     ctx.fillStyle = INK;
     ctx.font = 'bold 14px Georgia, serif';
-    ctx.fillText(`⚔ ${a.name} → ${d.name}`, x + 24, y + 20);
+    ctx.fillText(`⚔ ${a.name} → ${d.name}`, x + 24, y + 18);
     ctx.font = '13px Verdana, sans-serif';
-    ctx.fillText(`Damage ${fc.dmg}   Hit ${fc.hit}%   Crit ${fc.crit}%`, x + 24, y + 44);
+    ctx.fillText(`Damage ${fc.dmg}   Hit ${fc.hit}%   Crit ${fc.crit}%`, x + 24, y + 39);
     if (fc.lethal) {
       ctx.fillStyle = '#b5502e';
       ctx.font = 'bold 13px Verdana, sans-serif';
-      ctx.fillText('☠ Lethal blow', x + 24, y + 66);
+      ctx.fillText('☠ Lethal blow — but the fallen rally their friends', x + 24, y + 59);
     } else if (fc.counter) {
       ctx.fillStyle = '#7c3319';
-      ctx.fillText(`Counter ${fc.counter.dmg} dmg · ${fc.counter.hit}% hit`, x + 24, y + 66);
+      ctx.fillText(`Counter ${fc.counter.dmg} dmg · ${fc.counter.hit}% hit`, x + 24, y + 59);
     } else {
       ctx.fillStyle = '#4e7a3d';
-      ctx.fillText('No counterattack', x + 24, y + 66);
+      ctx.fillText('No counterattack', x + 24, y + 59);
     }
-    // hp preview bars
-    previewBar(ctx, x + 24, y + 80, w - 48, d, fc.dmg);
-    y += 120;
+    if (view.danger) {
+      const dg = view.danger;
+      ctx.fillStyle = dg.foes.length ? '#b5502e' : '#4e7a3d';
+      ctx.font = 'bold 12px Verdana, sans-serif';
+      ctx.fillText(dg.foes.length
+        ? `⚠ Exposed to ${dg.foes.length} foe${dg.foes.length > 1 ? 's' : ''} — ≈${dg.total} dmg if all focus this tile`
+        : '✓ That stand is safe from every raider', x + 24, y + 76);
+      previewBar(ctx, x + 24, y + 86, w - 48, d, fc.dmg);
+    } else {
+      previewBar(ctx, x + 24, y + 70, w - 48, d, fc.dmg);
+    }
+    y += boxH + 8;
+  } else if (state.winner) {
+    const g = chapterGrade(state);
+    ctx.fillStyle = '#31424e';
+    rr(ctx, x + 12, y, w - 24, boxH, 10); ctx.fill();
+    ctx.fillStyle = '#ffe27a';
+    ctx.font = 'bold 30px Georgia, serif';
+    ctx.fillText(state.winner === 'player' ? `Grade ${g.grade}` : 'Defeat', x + 24, y + 34);
+    ctx.fillStyle = '#e8f0f4';
+    ctx.font = '12.5px Verdana, sans-serif';
+    ctx.fillText(`${state.round} rounds (par ${state.map.par}) · ${g.standing}/${g.total} standing · ` +
+      `${Math.round(g.hpFrac * 100)}% health kept`, x + 24, y + 58);
+    ctx.fillText(`Damage dealt ${state.stats.dealt} · taken ${state.stats.taken} · healed ${state.stats.healed}`,
+      x + 24, y + 70);
+    y += boxH + 8;
+  } else if (view.danger) {
+    const dg = view.danger;
+    ctx.fillStyle = dg.foes.length ? '#f6e3d8' : '#e4eed8';
+    rr(ctx, x + 12, y, w - 24, boxH, 10); ctx.fill();
+    ctx.strokeStyle = dg.foes.length ? '#c97a5c' : '#8aa86a'; ctx.stroke();
+    ctx.fillStyle = INK;
+    ctx.font = 'bold 13.5px Georgia, serif';
+    ctx.fillText(dg.foes.length
+      ? `⚠ Danger on that tile — exposed to ${dg.foes.length} foe${dg.foes.length > 1 ? 's' : ''}`
+      : '✓ That tile is safe — no foe can reach it', x + 24, y + 19);
+    ctx.font = '12.5px Verdana, sans-serif';
+    if (dg.foes.length) {
+      ctx.fillStyle = '#7c3319';
+      ctx.fillText(`≈${dg.total} damage if they all focus here (worst hit ${dg.worst})`, x + 24, y + 40);
+      ctx.fillStyle = '#5d4f33';
+      ctx.fillText(dg.foes.slice(0, 3)
+        .map(f => `${f.name} ${f.dmg} @ ${f.hit}%`).join('  ·  '), x + 24, y + 59);
+      ctx.fillText('Pale red = move + range · hatch = strike now. T toggles.', x + 24, y + 74);
+    } else {
+      ctx.fillStyle = '#4e7a3d';
+      ctx.fillText('Outside every raider\'s move + range.', x + 24, y + 40);
+      ctx.fillStyle = '#5d4f33';
+      ctx.fillText('Blue = your move · amber ring = your strike range.', x + 24, y + 59);
+      ctx.fillText('Hover any blue tile to price its danger.', x + 24, y + 74);
+    }
+    y += boxH + 8;
+  } else {
+    // Terrain legend fills the box before a move is being priced.
+    ctx.fillStyle = '#efe2c4';
+    rr(ctx, x + 12, y, w - 24, boxH, 10); ctx.fill();
+    ctx.strokeStyle = '#c9b98f'; ctx.stroke();
+    ctx.fillStyle = INK;
+    ctx.font = 'bold 13.5px Georgia, serif';
+    ctx.fillText('Ground to fight over', x + 24, y + 19);
+    ctx.font = '12px Verdana, sans-serif';
+    ctx.fillStyle = '#5d4f33';
+    const legend = [
+      '♣ Pinewood / ≋ reeds: +avoid, slow to cross',
+      '▲ High bank: +1 bow range, +1 Def',
+      '♜ Fort / ⌂ village: cover and healing',
+      '≈ River blocks · blue move · red threat (T)',
+    ];
+    legend.forEach((line, i) => ctx.fillText(line, x + 24, y + 37 + i * 13));
+    y += boxH + 8;
   }
-  // log
+  y = drawRoster(ctx, view, x, y + 4, w);
+  // Log fills whatever remains; line count adapts so it never overflows.
   ctx.fillStyle = '#7a6a4a';
   ctx.font = 'bold 11px Verdana, sans-serif';
-  ctx.fillText('BATTLE LOG', x + 18, y + 6);
+  ctx.fillText('BATTLE LOG', x + 18, y + 8);
   ctx.font = '12px Verdana, sans-serif';
   ctx.fillStyle = '#4a3f2a';
-  const lines = log.slice(-7);
-  lines.forEach((line, i) => ctx.fillText(line.slice(0, 46), x + 18, y + 26 + i * 17));
+  const maxLines = Math.max(1, Math.floor((panelBottom - 10 - (y + 24)) / 16));
+  log.slice(-maxLines).forEach((line, i) =>
+    ctx.fillText(line.slice(0, 54), x + 18, y + 26 + i * 16));
 }
 
 function previewBar(ctx, x, y, w, unit, dmg) {
@@ -463,33 +705,47 @@ function drawFloaters(ctx, view, t) {
   ctx.textAlign = 'left';
 }
 
+// Chapter banner as a ribbon across the board's middle rows — the ground
+// between the two warbands at deployment, so it announces the chapter
+// without hiding any unit in either force.
 function drawBanner(ctx, view) {
   if (!view.banner) return;
   const { title, sub } = view.banner;
-  ctx.fillStyle = 'rgba(24,36,44,0.82)';
-  const w = 560, x = (BOARD_X + COLS * TILE) / 2 - w / 2 + 8, y = BOARD_Y + 196;
-  rr(ctx, x, y, w, 104, 14); ctx.fill();
-  ctx.strokeStyle = '#ffe27a'; ctx.lineWidth = 2; rr(ctx, x, y, w, 104, 14); ctx.stroke(); ctx.lineWidth = 1;
+  const w = 660;
+  const x = BOARD_X + (COLS * TILE - w) / 2;
+  const lines = sub ? balancedLines(ctx, sub, w - 56) : [];
+  const h = lines.length > 1 ? 92 : 76;
+  const y = BOARD_Y + 6 * TILE + TILE / 2 - h / 2;
+  ctx.fillStyle = 'rgba(24,36,44,0.88)';
+  rr(ctx, x, y, w, h, 14); ctx.fill();
+  ctx.strokeStyle = '#ffe27a'; ctx.lineWidth = 2; rr(ctx, x, y, w, h, 14); ctx.stroke(); ctx.lineWidth = 1;
   ctx.fillStyle = '#ffe9a8';
-  ctx.font = 'bold 34px Georgia, serif';
+  ctx.font = 'bold 29px Georgia, serif';
   ctx.textAlign = 'center';
-  ctx.fillText(title, x + w / 2, y + 44);
+  ctx.fillText(title, x + w / 2, y + 30);
   ctx.fillStyle = '#e8f0f4';
-  ctx.font = '15px Verdana, sans-serif';
-  if (sub) wrapTextCentered(ctx, sub, x + w / 2, y + 74, w - 60, 19);
+  ctx.font = '13.5px Verdana, sans-serif';
+  lines.forEach((line, i) => ctx.fillText(line, x + w / 2, y + 55 + i * 18));
   ctx.textAlign = 'left';
 }
 
-function wrapTextCentered(ctx, text, cx, y, maxW, lineH) {
+// Split text into at most two lines of near-equal width, so a banner never
+// ends on a single orphaned word. Explicit \n in the text wins.
+function balancedLines(ctx, text, maxW) {
+  ctx.font = '13.5px Verdana, sans-serif';
+  if (text.includes('\n')) return text.split('\n').slice(0, 2);
+  if (ctx.measureText(text).width <= maxW) return [text];
   const words = text.split(' ');
-  let line = '', yy = y;
-  for (const word of words) {
-    if (ctx.measureText(line + word).width > maxW && line) {
-      ctx.fillText(line.trim(), cx, yy); line = ''; yy += lineH;
-    }
-    line += word + ' ';
+  let best = null;
+  for (let i = 1; i < words.length; i++) {
+    const a = words.slice(0, i).join(' ');
+    const b = words.slice(i).join(' ');
+    const wa = ctx.measureText(a).width, wb = ctx.measureText(b).width;
+    if (wa > maxW || wb > maxW) continue;
+    const score = Math.abs(wa - wb);
+    if (!best || score < best.score) best = { score, lines: [a, b] };
   }
-  if (line) ctx.fillText(line.trim(), cx, yy);
+  return best ? best.lines : [text];
 }
 
 export function drawScene(ctx, view, t) {
@@ -508,15 +764,39 @@ export function drawScene(ctx, view, t) {
   drawFloaters(ctx, view, t);
   drawPanel(ctx, view);
   drawBanner(ctx, view);
-  if (view.hint) {
-    ctx.fillStyle = 'rgba(24,36,44,0.88)';
-    const w = ctx.measureText(view.hint).width;
-    ctx.font = '13px Verdana, sans-serif';
-    const tw = ctx.measureText(view.hint).width + 28;
-    rr(ctx, BOARD_X + 8, BOARD_Y + ROWS * TILE - 40, tw, 30, 8); ctx.fill();
-    ctx.fillStyle = '#ffe9a8';
-    ctx.fillText(view.hint, BOARD_X + 22, BOARD_Y + ROWS * TILE - 24);
-    void w;
+  drawBottomBar(ctx, view);
+}
+
+// Hint on the left, overlay legend on the right — in the strip under the
+// board, so it never covers a unit on the bottom row.
+function drawBottomBar(ctx, view) {
+  const y = BOARD_Y + ROWS * TILE + 6; // 694, stage is 720 tall
+  const hint = view.hint || 'Q skill · Space wait · Esc undo · T threat · M sound';
+  ctx.font = '13px Verdana, sans-serif';
+  const tw = Math.min(ctx.measureText(hint).width + 28, 700);
+  ctx.fillStyle = 'rgba(24,36,44,0.92)';
+  rr(ctx, BOARD_X, y, tw, 22, 8); ctx.fill();
+  ctx.fillStyle = '#ffe9a8';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(hint, BOARD_X + 14, y + 12);
+  // Legend chips, right-aligned.
+  const chips = [
+    ['rgba(38,110,230,0.9)', 'Move'],
+    ['rgba(214,69,48,0.9)', view.showThreat === false ? 'Threat off (T)' : 'Threat (T)'],
+    ['rgba(255,176,32,0.95)', 'Range'],
+  ];
+  ctx.font = 'bold 11.5px Verdana, sans-serif';
+  let cx = STAGE_W - 16;
+  for (const [color, label] of chips.reverse()) {
+    const cw = ctx.measureText(label).width + 34;
+    cx -= cw;
+    ctx.fillStyle = 'rgba(24,36,44,0.92)';
+    rr(ctx, cx, y, cw, 22, 8); ctx.fill();
+    ctx.fillStyle = color;
+    rr(ctx, cx + 8, y + 5, 12, 12, 3); ctx.fill();
+    ctx.fillStyle = '#e8f0f4';
+    ctx.fillText(label, cx + 25, y + 12);
+    cx -= 8;
   }
 }
 

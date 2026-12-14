@@ -1,12 +1,15 @@
 // Fordwatch controller: owns the battle state machine — selection, movement,
 // forecasts, skills, animation, raider turns and the three-chapter campaign.
-import { CLASSES, MAPS } from './data.js';
+import { CLASSES, COLS, MAPS, ROWS, TILE } from './data.js';
 import {
-  activeUnit, attackTilesFrom, checkEnd, endActivation, forecast, healUnit,
-  key, newBattle, pathTo, planAiTurn, reachableTiles, resolveAttack,
-  targetsFrom, unitAt, useSkill,
+  activeUnit, attackTilesFrom, chapterGrade, checkEnd, endActivation,
+  exposureAt, forecast, healUnit, key, newBattle, pathTo, planAiTurn,
+  reachableTiles, resolveAttack, strikeTilesNow, targetsFrom,
+  threatTilesFor, unitAt, useSkill,
 } from './rules.js';
-import { drawScene, tileAtPixel, tileCenter, STAGE_H, STAGE_W } from './render.js';
+import {
+  BOARD_X, BOARD_Y, drawScene, tileAtPixel, tileCenter, STAGE_H, STAGE_W,
+} from './render.js';
 import { ensureAudio, isMuted, sfx, startMusic, toggleMute } from './audio.js';
 import { stageShot } from './shots.js';
 
@@ -28,7 +31,8 @@ const view = {
   state: null, reach: null, threatTiles: null, path: null, hover: null,
   aimTiles: null, selected: null, inspect: null, forecast: null,
   forecastPair: null, log: [], floaters: [], anims: new Map(),
-  banner: null, hint: '',
+  banner: null, hint: '', rangeTiles: null, danger: null, showThreat: true,
+  threatNow: null,
 };
 let mode = 'title'; // title | intro | move | act | aim | busy | over
 let preMove = null;
@@ -45,8 +49,15 @@ function startChapter(index) {
   view.floaters = [];
   campaignRounds = 0;
   mode = 'intro';
-  view.banner = { title: view.state.map.title, sub: view.state.map.intro + '  —  click to begin' };
-  view.hint = '';
+  view.banner = {
+    title: view.state.map.title,
+    sub: view.state.map.intro + '\nClick to begin — fastest units act first.',
+  };
+  view.hint = 'Fastest units act first — watch the turn order';
+  view.threatTiles = threatTilesFor(view.state, 'enemy');
+  view.threatNow = strikeTilesNow(view.state, 'enemy');
+  view.rangeTiles = null;
+  view.danger = null;
   refreshButtons();
 }
 
@@ -59,6 +70,16 @@ function beginBattle() {
 function clearOverlays() {
   view.reach = null; view.threatTiles = null; view.path = null;
   view.aimTiles = null; view.forecast = null; view.forecastPair = null;
+  view.rangeTiles = null; view.danger = null; view.threatNow = null;
+}
+
+// The three overlays a player decision needs, refreshed together: where the
+// unit can go (reach, set by caller), what it can strike from `from`, and
+// what the raiders can strike next activation.
+function refreshThreatAndRange(unit, from = unit) {
+  view.threatTiles = threatTilesFor(view.state, 'enemy');
+  view.threatNow = strikeTilesNow(view.state, 'enemy');
+  view.rangeTiles = attackTilesFrom(view.state, unit, from.x, from.y);
 }
 
 // Hand control to whoever is next in the initiative queue.
@@ -85,19 +106,11 @@ async function advanceToNext() {
   }
   mode = 'move';
   view.reach = reachableTiles(view.state, unit);
-  view.hint = `${unit.name}: click a blue tile to move — red shows enemy reach`;
-  view.threatTiles = enemyThreatTiles();
+  refreshThreatAndRange(unit);
+  view.danger = exposureAt(view.state, unit, unit.x, unit.y);
+  view.hint = `${unit.name}: click a blue tile to move — red hatch is enemy reach (T toggles)`;
   sfx.turn();
   refreshButtons();
-}
-
-function enemyThreatTiles() {
-  const seen = new Map();
-  for (const foe of view.state.units) {
-    if (!foe.alive || foe.side !== 'enemy') continue;
-    for (const t of attackTilesFrom(view.state, foe, foe.x, foe.y)) seen.set(key(t.x, t.y), t);
-  }
-  return [...seen.values()];
 }
 
 async function animateMove(unit, path) {
@@ -137,6 +150,8 @@ function showEvents(events) {
     } else if (e.type === 'heal') {
       view.floaters.push({ x: e.x, y: e.y, text: '+' + e.dmg, color: '#7fe08f', born: performance.now() });
       sfx.heal();
+    } else if (e.type === 'rally') {
+      view.floaters.push({ x: e.x, y: e.y, text: e.label, color: '#ffe27a', born: performance.now() });
     } else if (e.type === 'buff') {
       view.floaters.push({ x: e.x, y: e.y, text: e.label, color: '#ffe27a', born: performance.now() });
       sfx.buff();
@@ -228,15 +243,25 @@ function finishBattle() {
   campaignRounds += view.state.round;
   const won = view.state.winner === 'player';
   const last = view.state.mapIndex >= MAPS.length - 1;
+  const g = chapterGrade(view.state);
   if (won && last) {
     const grade = campaignRounds <= 16 ? 'S — Banner of the Ford' : campaignRounds <= 22 ? 'A' : campaignRounds <= 30 ? 'B' : 'C';
-    view.banner = { title: '🏆 The ford is held!', sub: `Campaign won in ${campaignRounds} rounds · Grade ${grade} · Damage dealt ${view.state.stats.dealt}, healed ${view.state.stats.healed}. Click to play again.` };
+    view.banner = {
+      title: '🏆 The ford is held!',
+      sub: `Campaign won in ${campaignRounds} rounds · Grade ${grade}\n${g.standing}/${g.total} standing — click to play again.`,
+    };
     sfx.victory();
   } else if (won) {
-    view.banner = { title: '⚑ Chapter won!', sub: `${view.state.map.objective} — done in ${view.state.round} rounds. Click for the next chapter.` };
+    view.banner = {
+      title: `⚑ Chapter won — Grade ${g.grade}!`,
+      sub: `${view.state.round} rounds (par ${view.state.map.par}) · ${g.standing}/${g.total} standing\nClick for the next chapter.`,
+    };
     sfx.victory();
   } else {
-    view.banner = { title: 'The banner falls…', sub: 'Your warband is broken. Click to retry the chapter.' };
+    view.banner = {
+      title: 'The banner falls…',
+      sub: 'Your warband is broken.\nClick to retry the chapter.',
+    };
     sfx.defeat();
   }
   refreshButtons();
@@ -257,7 +282,8 @@ async function playerMoveTo(tile) {
   view.selected = unit;
   view.inspect = unit;
   const foes = targetsFrom(view.state, unit, unit.x, unit.y);
-  view.threatTiles = attackTilesFrom(view.state, unit, unit.x, unit.y);
+  refreshThreatAndRange(unit);
+  view.danger = exposureAt(view.state, unit, unit.x, unit.y);
   const hurtAlly = CLASSES[unit.cls].healer &&
     targetsFrom(view.state, unit, unit.x, unit.y, true).some(a => a.hp < a.maxHp);
   view.hint = foes.length
@@ -305,7 +331,8 @@ async function playerSkill() {
     preMove = { x: unit.x, y: unit.y };
     mode = 'act';
     clearOverlays();
-    view.threatTiles = attackTilesFrom(view.state, unit, unit.x, unit.y);
+    refreshThreatAndRange(unit);
+    view.danger = exposureAt(view.state, unit, unit.x, unit.y);
   }
   const result = useSkill(view.state, unit);
   if (result === 'armed') {
@@ -387,17 +414,44 @@ canvas.addEventListener('pointermove', evt => {
   const tile = tileAtPixel(px, py);
   view.hover = tile;
   view.path = null;
-  if (mode === 'move' && tile && view.reach?.costs.has(key(tile.x, tile.y))) {
+  const unit = view.state ? activeUnit(view.state) : null;
+  if (mode === 'move' && tile && unit?.side === 'player' &&
+      view.reach?.costs.has(key(tile.x, tile.y))) {
     view.path = pathTo(view.reach, tile.x, tile.y);
+    // Price the hovered stand and show the strike ring from there, so a
+    // ranged unit's min/max band is visible before committing to the move.
+    view.danger = exposureAt(view.state, unit, tile.x, tile.y);
+    view.rangeTiles = attackTilesFrom(view.state, unit, tile.x, tile.y);
   }
   if (tile) {
     const u = unitAt(view.state, tile.x, tile.y);
     if (u) view.inspect = u;
-    const unit = activeUnit(view.state);
-    if ((mode === 'act' || mode === 'move') && unit?.side === 'player' && u && u.side === 'enemy' &&
-        targetsFrom(view.state, unit, unit.x, unit.y).includes(u)) {
-      view.forecast = forecast(view.state, unit, u, { charge: armedSkill && unit.cls === 'rider' });
-      view.forecastPair = [unit, u];
+    if ((mode === 'act' || mode === 'move') && unit?.side === 'player' && u && u.side === 'enemy') {
+      if (targetsFrom(view.state, unit, unit.x, unit.y).includes(u)) {
+        view.forecast = forecast(view.state, unit, u, { charge: armedSkill && unit.cls === 'rider' });
+        view.forecastPair = [unit, u];
+      } else if (mode === 'move' && view.reach) {
+        // Forecast from the safest reachable stand that can strike this foe.
+        let best = null;
+        for (const k of view.reach.costs.keys()) {
+          const [sx, sy] = k.split(',').map(Number);
+          const ghost = { ...unit, x: sx, y: sy, movedTiles: view.reach.costs.get(k) };
+          if (!targetsFrom(view.state, ghost, sx, sy).includes(u)) continue;
+          const danger = exposureAt(view.state, unit, sx, sy).total;
+          if (!best || danger < best.danger) best = { ghost, danger };
+        }
+        if (best) {
+          view.forecast = forecast(view.state, best.ghost, u,
+            { charge: unit.cls === 'rider' });
+          view.forecastPair = [unit, u];
+          view.rangeTiles = attackTilesFrom(view.state, unit, best.ghost.x, best.ghost.y);
+          view.danger = exposureAt(view.state, unit, best.ghost.x, best.ghost.y);
+        } else if (mode !== 'aim') {
+          view.forecast = null; view.forecastPair = null;
+        }
+      } else if (mode !== 'aim') {
+        view.forecast = null; view.forecastPair = null;
+      }
     } else if (mode !== 'aim') {
       view.forecast = null; view.forecastPair = null;
     }
@@ -445,6 +499,7 @@ document.addEventListener('keydown', evt => {
   ensureAudio();
   const k = evt.key.toLowerCase();
   if (k === 'm') { buttons.mute.textContent = toggleMute() ? '🔇' : '🔊'; return; }
+  if (k === 't') { view.showThreat = !view.showThreat; return; }
   if (mode === 'title' || mode === 'intro' || mode === 'over') {
     if (k === 'enter' || k === ' ') { evt.preventDefault(); mode === 'intro' ? beginBattle() : onPrimary(); }
     return;
@@ -457,10 +512,15 @@ document.addEventListener('keydown', evt => {
   if (moves[k]) {
     evt.preventDefault();
     const [dx, dy] = moves[k];
-    view.hover = { x: Math.max(0, Math.min(14, cursor.x + dx)), y: Math.max(0, Math.min(10, cursor.y + dy)) };
+    view.hover = {
+      x: Math.max(0, Math.min(COLS - 1, cursor.x + dx)),
+      y: Math.max(0, Math.min(ROWS - 1, cursor.y + dy)),
+    };
     canvas.dispatchEvent(new PointerEvent('pointermove', {
-      clientX: canvas.getBoundingClientRect().left + (16 + view.hover.x * 56 + 28) * canvas.getBoundingClientRect().width / STAGE_W,
-      clientY: canvas.getBoundingClientRect().top + (136 + view.hover.y * 56 + 28) * canvas.getBoundingClientRect().height / STAGE_H,
+      clientX: canvas.getBoundingClientRect().left +
+        (BOARD_X + view.hover.x * TILE + TILE / 2) * canvas.getBoundingClientRect().width / STAGE_W,
+      clientY: canvas.getBoundingClientRect().top +
+        (BOARD_Y + view.hover.y * TILE + TILE / 2) * canvas.getBoundingClientRect().height / STAGE_H,
     }));
   } else if (k === 'enter' && view.hover) {
     const tile = view.hover;
@@ -482,8 +542,9 @@ function undoMove() {
   mode = 'move';
   clearOverlays();
   view.reach = reachableTiles(view.state, unit);
-  view.threatTiles = enemyThreatTiles();
-  view.hint = `${unit.name}: click a blue tile to move`;
+  refreshThreatAndRange(unit);
+  view.danger = exposureAt(view.state, unit, unit.x, unit.y);
+  view.hint = `${unit.name}: click a blue tile to move — red hatch is enemy reach (T toggles)`;
   refreshButtons();
 }
 
@@ -517,8 +578,13 @@ if (shotName) {
   mode = 'title';
   view.banner = {
     title: '⚑ FORDWATCH',
-    sub: 'A turn-based tactics campaign in three chapters. Every unit acts in initiative order — out-position the raiders, use the ground, and hold the ford. Click to begin.',
+    sub: 'Turn-based tactics in three chapters — initiative order, honest forecasts,\nterrain and rallying warbands. Click to begin.',
   };
+  view.threatTiles = threatTilesFor(view.state, 'enemy');
+  view.threatNow = strikeTilesNow(view.state, 'enemy');
+  view.inspect = activeUnit(view.state);
+  view.selected = view.inspect;
+  view.hint = 'Click to begin — blue is your move, red hatch is enemy reach';
   view.log = ['Grid · initiative order · forecasts · terrain.'];
   refreshButtons();
 }

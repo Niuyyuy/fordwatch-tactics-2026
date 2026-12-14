@@ -17,9 +17,20 @@ Warlord Cassian himself.
 - **Initiative turn order** — every unit acts in speed order, shown on the
   strip across the top; fast stalkers jump the queue, slowed units slip back.
 - **Move, then strike** — blue tiles are your reach over real terrain costs;
-  red tiles are enemy threat. A dotted path previews the route.
+  the amber diamond ring is your strike range (a bow's 2–3 band included),
+  drawn from the tile you are hovering. A dotted path previews the route.
+- **Enemy threat, honestly drawn** — pale red tiles are everywhere a raider
+  can strike next activation (move + range, not just where they stand);
+  hatched tiles they can hit without moving at all. Press **T** to toggle.
+- **Danger forecast** — hovering any blue tile prices that stand: how many
+  foes can reach it and roughly how much damage to expect next round.
 - **Honest forecasts** — damage, hit, crit and counterattack are shown before
-  you commit, from the same maths that resolves the blow.
+  you commit, from the same maths that resolves the blow. Hovering a foe
+  forecasts from your safest reachable striking stand.
+- **Rally** — when a unit falls, its nearby allies rally (+2 Atk, +10 Hit
+  for a round), so finishing someone inside their friends' reach has a
+  price. The objective tracker, both rosters and a chapter-clear grade
+  (S/A/B/C by rounds vs par, units standing, health kept) stay on screen.
 - **Terrain matters** — pinewood and reeds hide you, high banks extend bow
   range, forts and villages heal, the river blocks.
 - **Signature skills** — Shieldwall, Volley, Ember Nova, Bright Mend, River
@@ -29,9 +40,10 @@ Warlord Cassian himself.
 
 ## Controls
 
-Mouse: click a blue tile to move, click a foe in range to strike.
+Mouse: click a blue tile to move, click a foe in range to strike; hover any
+tile to price its danger.
 Keyboard: arrows/WASD move the cursor, Enter confirms, Q skill, Space wait,
-Esc undo move, M sound.
+Esc undo move, T threat overlay, M sound.
 
 ## Run it
 
