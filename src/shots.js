@@ -2,8 +2,8 @@
 // state through the same rules the game uses, then freezes it mid-decision so
 // the cover shows grid, move/range overlays, turn order and forecast at once.
 import {
-  attackTilesFrom, buildQueue, forecast, key, newBattle, pathTo,
-  reachableTiles, targetsFrom,
+  attackTilesFrom, buildQueue, chapterGrade, exposureAt, forecast,
+  newBattle, pathTo, reachableTiles, strikeTilesNow, targetsFrom, threatTilesFor,
 } from './rules.js';
 
 function baseView(state) {
@@ -11,7 +11,8 @@ function baseView(state) {
     state, reach: null, threatTiles: null, path: null, hover: null,
     aimTiles: null, selected: null, inspect: null, forecast: null,
     forecastPair: null, log: [], floaters: [], anims: new Map(),
-    banner: null, hint: '',
+    banner: null, hint: '', rangeTiles: null, danger: null, showThreat: true,
+    threatNow: null,
   };
 }
 
@@ -25,14 +26,8 @@ function place(state, name, x, y) {
   if (u) { u.x = x; u.y = y; }
   return u;
 }
-function threatOf(state) {
-  const seen = new Map();
-  for (const foe of state.units) {
-    if (!foe.alive || foe.side !== 'enemy') continue;
-    for (const t of attackTilesFrom(state, foe, foe.x, foe.y)) seen.set(key(t.x, t.y), t);
-  }
-  return [...seen.values()];
-}
+// Enemy threat is move + range, exactly as the live game draws it.
+const threatOf = state => threatTilesFor(state, 'enemy');
 
 // Cover: Wren the archer mid-activation on the pinewood road — blue move
 // tiles, red enemy reach, a dotted path, forecast open on the brute.
@@ -60,9 +55,15 @@ function shotMove(seed, t) {
   view.inspect = wren;
   view.reach = reachableTiles(state, wren);
   view.threatTiles = threatOf(state);
+  view.threatNow = strikeTilesNow(state, 'enemy');
   view.path = pathTo(view.reach, 6, 5);
   view.hover = { x: 6, y: 5 };
-  view.forecast = forecast(state, wren, ghor);
+  // Forecast and range ring are priced from the hovered stand (6,5), where
+  // Ghor is inside Wren's 2–3 bow band; danger prices that same tile.
+  const ghost = { ...wren, x: 6, y: 5, movedTiles: 3 };
+  view.rangeTiles = attackTilesFrom(state, wren, 6, 5);
+  view.danger = exposureAt(state, wren, 6, 5);
+  view.forecast = forecast(state, ghost, ghor);
   view.forecastPair = [wren, ghor];
   view.log = [
     'Sella rides down Veska for 9.',
@@ -70,7 +71,7 @@ function shotMove(seed, t) {
     'Odile mends Bram +10.',
     'Wren to act — Volley ready.',
   ];
-  view.hint = 'Wren: click a blue tile to move — red shows enemy reach';
+  view.hint = 'Wren: blue = move · amber ring = bow range 2–3 · red hatch = enemy reach (T)';
   void t;
   return { view, mode: 'move' };
 }
@@ -85,12 +86,17 @@ function shotDeploy(seed) {
   view.selected = active;
   view.inspect = active;
   view.threatTiles = threatOf(state);
-  view.log = ['Raiders hold the far bank.', 'Rout them before dusk.'];
+  view.threatNow = strikeTilesNow(state, 'enemy');
+  view.log = [
+    'Raiders hold the far bank.',
+    'Red hatch: where they can strike next.',
+    'Rout them before dusk.',
+  ];
   view.banner = {
     title: state.map.title,
-    sub: state.map.intro,
+    sub: state.map.intro + '\nFastest units act first — watch the turn order.',
   };
-  view.hint = 'Fastest units act first — watch the turn order';
+  view.hint = 'Both warbands deployed — red hatch is raider reach, blue will be your move';
   return { view, mode: 'intro' };
 }
 
@@ -118,7 +124,11 @@ function shotCombat(seed, t) {
   const view = baseView(state);
   view.selected = bram;
   view.inspect = bram;
-  view.threatTiles = attackTilesFrom(state, bram, bram.x, bram.y);
+  view.hover = { x: cassian.x, y: cassian.y };
+  view.threatTiles = threatOf(state);
+  view.threatNow = strikeTilesNow(state, 'enemy');
+  view.rangeTiles = attackTilesFrom(state, bram, bram.x, bram.y);
+  view.danger = exposureAt(state, bram, bram.x, bram.y);
   view.forecast = forecast(state, bram, cassian);
   view.forecastPair = [bram, cassian];
   view.floaters = [
@@ -132,7 +142,7 @@ function shotCombat(seed, t) {
     'Odile mends Ivo +10.',
     'Bram to act — Shieldwall up.',
   ];
-  view.hint = 'Bram: click a foe in range to strike, or Wait';
+  view.hint = 'Bram: amber ring = strike range · forecast shows the counter before you commit';
   void targetsFrom;
   return { view, mode: 'act' };
 }
@@ -154,11 +164,17 @@ function shotVictory(seed) {
   const view = baseView(state);
   view.inspect = state.units.find(u => u.name === 'Bram');
   view.selected = view.inspect;
-  view.log = ['Ghor has fallen.', 'The ford road is clear.', 'Chapter won in 7 rounds.'];
+  const g = chapterGrade(state);
+  view.log = [
+    'Ghor has fallen.',
+    'The ford road is clear.',
+    `Chapter won in 7 rounds — grade ${g.grade}.`,
+  ];
   view.banner = {
-    title: '⚑ Chapter won!',
-    sub: 'Rout the raiders holding the ford — done in 7 rounds. Click for the next chapter.',
+    title: `⚑ Chapter won — Grade ${g.grade}!`,
+    sub: `7 rounds (par ${state.map.par}) · all ${g.total} Fordwatch standing\nClick for the next chapter.`,
   };
+  view.hint = 'The ford is held — click for Chapter 2 · Pinewood Ambush';
   return { view, mode: 'over' };
 }
 

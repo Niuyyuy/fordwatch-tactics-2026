@@ -1,7 +1,9 @@
 // Fordwatch static data: terrain, unit classes, named rosters and the three
 // campaign maps. Everything the rules and the renderer agree on lives here.
 
-export const TILE = 56;
+// 52px tiles keep the whole 15x11 board inside a 1280x720 stage, with room
+// for the header, initiative strip and a hint/legend bar under the grid.
+export const TILE = 52;
 export const COLS = 15;
 export const ROWS = 11;
 
@@ -45,7 +47,7 @@ const u = (cls, name, x, y, side, extra = {}) => ({ cls, name, x, y, side, ...ex
 // Each map: rows of terrain glyphs, the two rosters, and how the fight ends.
 export const MAPS = [
   {
-    id: 'ford', title: 'Chapter 1 · The Shallow Ford',
+    id: 'ford', title: 'Chapter 1 · The Shallow Ford', par: 7,
     objective: 'Rout the raiders holding the ford',
     intro: 'Raiders have dammed the ford road with carts. Clear the crossing before dusk.',
     rows: [
@@ -73,7 +75,7 @@ export const MAPS = [
     ],
   },
   {
-    id: 'pinewood', title: 'Chapter 2 · Pinewood Ambush',
+    id: 'pinewood', title: 'Chapter 2 · Pinewood Ambush', par: 8,
     objective: 'Reach and hold the watch fort',
     intro: 'The pinewood road is watched. Take the old fort and break the ambush.',
     rows: [
@@ -101,7 +103,7 @@ export const MAPS = [
     ],
   },
   {
-    id: 'bannerfall', title: 'Chapter 3 · Bannerfall',
+    id: 'bannerfall', title: 'Chapter 3 · Bannerfall', par: 9,
     objective: 'Defeat Warlord Cassian',
     intro: 'Cassian plants his banner on the far bank. End the raiding season here.',
     rows: [
