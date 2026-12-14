@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fordwatch — turn-based tactics at the river ford</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="wrap">
+  <canvas id="stage" width="1280" height="800"></canvas>
+  <div id="controls">
+    <button id="btn-primary" type="button">▶ Begin the campaign</button>
+    <button id="btn-skill" type="button">✦ Skill</button>
+    <button id="btn-undo" type="button">↩ Undo move</button>
+    <button id="btn-wait" type="button">⏳ Wait</button>
+    <button id="btn-mute" type="button" title="Sound (M)">🔊</button>
+  </div>
+  <p id="help">Click a blue tile to move · click a foe in range to strike (forecast shows first) ·
+  Q skill · Space wait · Esc undo · arrows/WASD + Enter also work · M sound</p>
+</main>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>
